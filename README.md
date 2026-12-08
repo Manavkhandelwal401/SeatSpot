@@ -1,5 +1,7 @@
 # SeatSpot
 
+**Live Demo:** https://seatspot-kappa.vercel.app
+
 Live single-seat event reservation web application backed by Cloud Firestore, Firebase Admin transactions, optional Email/Password Firebase Auth, and strict Firestore security rules.
 
 ## Features Implemented
