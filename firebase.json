@@ -1,0 +1,7 @@
+{
+  "firestore": {
+    "database": "ai-studio-seatspot-afd8bccb-21b9-4737-8f73-55b8b4c3e838",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  }
+}

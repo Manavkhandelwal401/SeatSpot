@@ -1,0 +1,92 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny across the entire database
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidSeatDeltaOnEvent(eventId) {
+      let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let ref = request.resource.data.lastBookingRef;
+      let bookingBefore = get(/databases/$(database)/documents/bookings/$(ref));
+      let bookingAfter = getAfter(/databases/$(database)/documents/bookings/$(ref));
+
+      let isValidSeatRange =
+        request.resource.data.availableSeats is int &&
+        request.resource.data.availableSeats >= 0 &&
+        request.resource.data.availableSeats <= resource.data.totalSeats;
+
+      let isAtomicBookDecrement =
+        request.resource.data.availableSeats == resource.data.availableSeats - 1 &&
+        !exists(/databases/$(database)/documents/bookings/$(ref)) &&
+        existsAfter(/databases/$(database)/documents/bookings/$(ref)) &&
+        bookingAfter.data.eventId == eventId &&
+        bookingAfter.data.ownerUid == request.auth.uid &&
+        bookingAfter.data.status == 'confirmed' &&
+        bookingAfter.data.seats == 1;
+
+      let isAtomicCancelIncrement =
+        request.resource.data.availableSeats == resource.data.availableSeats + 1 &&
+        exists(/databases/$(database)/documents/bookings/$(ref)) &&
+        bookingBefore.data.eventId == eventId &&
+        bookingBefore.data.ownerUid == request.auth.uid &&
+        bookingBefore.data.status == 'confirmed' &&
+        bookingAfter.data.status == 'cancelled';
+
+      return isSignedIn() &&
+        changedKeys.hasOnly(['availableSeats', 'lastBookingRef']) &&
+        ref is string &&
+        isValidSeatRange &&
+        (isAtomicBookDecrement || isAtomicCancelIncrement);
+    }
+
+    // Public non-PII event inventory
+    match /events/{eventId} {
+      allow read: if true;
+      allow create, delete: if false;
+      allow update: if isValidSeatDeltaOnEvent(eventId);
+    }
+
+    // Owner-only bookings (guest bookings have ownerUid == "" and are only accessed via server API)
+    match /bookings/{bookingId} {
+      allow get, list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        !exists(/databases/$(database)/documents/bookings/$(bookingId)) &&
+        request.resource.data.reference == bookingId &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.status == 'confirmed' &&
+        request.resource.data.seats == 1 &&
+        getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.availableSeats ==
+          get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.availableSeats - 1 &&
+        getAfter(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.availableSeats >= 0;
+
+      // Terminal cancellation locking: only confirmed -> cancelled is permitted by the owner
+      allow update: if isSignedIn() &&
+        resource.data.ownerUid == request.auth.uid &&
+        resource.data.status == 'confirmed' &&
+        request.resource.data.status == 'cancelled' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'updatedAt']) &&
+        getAfter(/databases/$(database)/documents/events/$(resource.data.eventId)).data.availableSeats ==
+          get(/databases/$(database)/documents/events/$(resource.data.eventId)).data.availableSeats + 1;
+
+      allow delete: if false;
+
+      // Attendee PII (name & email) is strictly isolated and denied to all client access
+      match /attendee/{docId} {
+        allow read, write: if false;
+      }
+    }
+
+    // Server-only idempotency collection
+    match /idempotencyKeys/{key} {
+      allow read, write: if false;
+    }
+  }
+}
